@@ -80,6 +80,19 @@ models:
   - name: mart_daily_orders_anomaly
     columns:
       - {name: date_key, tests: [unique, not_null]}
+  - name: mart_data_health
+    description: "Counts for the Data health page: quarantine by reason, data-quality flags, and row counts per layer."
+    columns:
+      - name: metric_group
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [quarantine, dq_flag, rows_silver, rows_gold]
+      - name: value
+        tests:
+          - not_null
+          - not_negative
 
 # dbt unit test: runs on mocked rows, no warehouse data needed.
 # Customer c1 lived in Rio until 2018-06-01, then moved to Sao Paulo.
