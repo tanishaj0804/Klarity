@@ -1,0 +1,51 @@
+# Airflow and Metabase on the same EC2 host as the three databases.
+#   cd ~/klarity
+#   docker compose -f infra/aws/docker-compose.platform.yml up -d --build
+# Airflow: http://<ec2-ip>:8080     Metabase: http://<ec2-ip>:3000
+# Open ports 8080 and 3000 in the security group to YOUR IP only (never 0.0.0.0/0).
+services:
+  airflow:
+    build:
+      context: ../..
+      dockerfile: airflow/Dockerfile
+    container_name: klarity-airflow
+    command: standalone
+    restart: unless-stopped
+    user: "${AIRFLOW_UID:-1000}:0"
+    env_file:
+      - ../../.env
+    environment:
+      # The databases run on the host, so the containers reach them through the host gateway.
+      ORACLE_HOST: host.docker.internal
+      MYSQL_HOST: host.docker.internal
+      PG_HOST: host.docker.internal
+      SNOWFLAKE_PRIVATE_KEY_PATH: /keys/dbt_user.p8
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/klarity/airflow/dags
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"   # no login screen. Safe only because the port is limited to your IP.
+      PYTHONPATH: /opt/klarity/airflow/include
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../..:/opt/klarity
+      - ${KLARITY_KEYS_DIR:-/home/ec2-user/.snowflake_keys}:/keys:ro
+      - airflow_home:/opt/airflow
+
+  metabase:
+    image: metabase/metabase:latest
+    container_name: klarity-metabase
+    restart: unless-stopped
+    environment:
+      JAVA_OPTS: "-Xmx1g"
+      MB_DB_FILE: /metabase-data/metabase.db
+    ports:
+      - "3000:3000"
+    volumes:
+      - metabase_data:/metabase-data
+      - ${KLARITY_KEYS_DIR:-/home/ec2-user/.snowflake_keys}:/keys:ro
+
+volumes:
+  airflow_home:
+  metabase_data:
