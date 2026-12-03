@@ -48,7 +48,7 @@ class Sim:
         self.counter = 0
         self.ora, self.my, self.pg = get_engine("oracle"), get_engine("mysql"), get_engine("postgres")
 
-    # ---- helpers -------------------------------------------------------------
+
     def hexid(self):
         """A 32-character id that is unique per run (run id + counter), and repeatable."""
         self.counter += 1
@@ -70,7 +70,6 @@ class Sim:
         if not (self.customers and self.products and self.sellers):
             raise SystemExit("The databases are empty. Run load_olist.py first.")
 
-    # ---- 1. new orders -------------------------------------------------------
     def new_orders(self):
         rng, now = self.rng, self.now
         orders, items, pays, custs = [], [], [], []
@@ -117,7 +116,6 @@ class Sim:
             self.note("new_order", "oracle", "orders", {"order_id": o["order_id"]}, status=o["order_status"])
         self.new_order_ids = [o["order_id"] for o in orders]
 
-    # ---- 4a. dirt that lives inside the new rows -----------------------------
     def inject_into_new_orders(self, orders, items, pays, custs):
         k = self.args.dirty
         if not k or not orders:
@@ -157,7 +155,6 @@ class Sim:
         pays[:] = [x for x in pays if x["order_id"] not in drop_items]
         custs[:] = [x for x in custs if x["customer_id"] not in drop_custs]
 
-    # ---- 2. status updates and reviews ---------------------------------------
     def status_updates(self):
         rng, now = self.rng, self.now
         o = T["orders"]
@@ -194,7 +191,6 @@ class Sim:
                 self.note("new_review", "mysql", "order_reviews", {"review_id": r["review_id"]},
                           score=r["review_score"], order_id=r["order_id"])
 
-    # ---- 3. address changes --------------------------------------------------
     def address_changes(self):
         cu = T["customers"]
         with self.my.begin() as c:
@@ -207,7 +203,6 @@ class Sim:
                 self.note("address_change", "mysql", "customers", {"customer_id": cid},
                           city=city, state=state, old_city=old_city, old_state=old_state)
 
-    # ---- 4b. dirt that touches existing rows ----------------------------------
     def inject_existing(self):
         k, rng, now = self.args.dirty, self.rng, self.now
         if not k:

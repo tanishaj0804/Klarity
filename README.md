@@ -1,69 +1,72 @@
 # Klarity
-end-to-end data engineering platform designed to eliminate operational data silos and transform chaotic, messy source data into clear, trusted business intelligence# Klarity
-end-to-end data engineering platform designed to eliminate operational data silos and transform chaotic, messy source data into clear, trusted business intelligence
 
-> End-to-end data platform: Oracle, MySQL and PostgreSQL → Fivetran → Snowflake (Bronze / Silver / Gold) → dbt → Airflow → Dashboard.
+End-to-end retail data engineering platform designed to eliminate operational data silos and transform raw source data into governed, trusted business intelligence.
+
+> **Pipeline:** Oracle, MySQL & PostgreSQL (EC2 Docker) → Fivetran & Python Loader → Snowflake (`BRONZE` / `SILVER` / `GOLD`) → dbt Core → Apache Airflow → Metabase Dashboard.
+
+---
 
 ## 1. Business problem
 
-A fictional retailer keeps orders in Oracle, customers in MySQL and products in PostgreSQL, so nobody can answer questions such as "what is revenue by month and category?". This project delivers one governed platform that copies all three systems into Snowflake, cleans and models the data with dbt, refreshes nightly with Airflow, and serves a dashboard.
+A fictional retailer keeps its operational data in three separate systems:
 
-Data: the public [Olist Brazilian e-commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (about 100k orders, 9 CSV files), split across the three source databases to simulate the company.
+| System | Host | Tables |
+| --- | --- | --- |
+| **Oracle XE** | EC2 Docker (`klarity-oracle`) | `orders`, `order_items`, `order_payments` |
+| **MySQL 8** | EC2 Docker (`klarity-mysql`) | `customers`, `order_reviews` |
+| **PostgreSQL 16** | EC2 Docker (`klarity-postgres`, `wal_level=logical`) | `products`, `sellers`, `category_translation`, `geolocation` |
+
+Because the data is split across three databases with no cross-system foreign keys, nobody can answer cross-domain questions such as *"what is revenue by month and category?"* or *"how does delivery delay impact review scores?"*.
+
+Klarity solves this by:
+1. Copying all three systems into **Snowflake Bronze** (Fivetran log-based sync for MySQL & PostgreSQL; Python full-refresh loader for Oracle XE per [ADR 0006](docs/adr/0006-oracle-injestion-fallback.md)).
+2. Cleaning, deduplicating, quarantining bad rows, and building a tested star schema + KPI marts with **dbt Core** (**Silver** & **Gold**).
+3. Orchestrating the daily pipeline and failure alerts with **Apache Airflow** on EC2 ([ADR 0007](docs/adr/0007-airflow-and-metabase.md)).
+4. Serving a 5-tab **Metabase** analytics and data-health dashboard reading exclusively from `GOLD.MART` via the read-only `REPORTER` role.
+
+**Data:** The public [Olist Brazilian e-commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (~100k orders, 9 CSV files, licensed CC BY-NC-SA 4.0; CSVs are not stored in Git). A simulator (`sources/daily_changes.py`) generates ongoing orders, status transitions, address moves, and deliberate data-quality issues (duplicates, mixed-case text, negative prices, impossible timelines, orphan orders) to verify the pipeline end to end.
+
+---
 
 ## 2. Architecture
 
 ```mermaid
 flowchart LR
-  subgraph SRC[Source systems on AWS]
-    O[(Oracle<br/>orders, payments)]
-    M[(MySQL<br/>customers, reviews)]
-    P[(PostgreSQL RDS<br/>products, sellers)]
+  subgraph SRC[Source systems on EC2 Docker]
+    O[(Oracle XE<br/>orders, items, payments)]
+    M[(MySQL 8<br/>customers, reviews)]
+    P[(PostgreSQL 16<br/>products, sellers, categories)]
   end
-  O & M & P --> F[Fivetran]
-  subgraph SF[Snowflake]
-    B[Bronze<br/>raw] -->|dbt| S[Silver<br/>clean] -->|dbt + tests| G[Gold<br/>star schema]
-  end
+
+  M & P -->|SSH tunnel / CDC| F[Fivetran]
+  O -->|Python loader<br/>ADR 0006| B
   F --> B
-  G --> D[Power BI / Tableau]
-  AF[Airflow on EC2] -. triggers .-> F
-  AF -. dbt build + test .-> SF
+
+  subgraph SF[Snowflake]
+    B[BRONZE<br/>raw copy] -->|dbt staging + silver| S[SILVER.CORE<br/>clean + quarantine]
+    S -->|dbt snapshot + gold| G[GOLD.MART<br/>star schema + marts]
+  end
+
+  G -->|REPORTER role| MB[Metabase<br/>5-tab dashboard]
+  AF[Airflow on EC2<br/>klarity_daily DAG] -. triggers .-> F
+  AF -. runs loader, dbt build & reconcile .-> SF
 ```
 
 | Layer | Built by | Rule |
 | --- | --- | --- |
-| Bronze | Fivetran | Exact copy of sources. Never edited by hand. |
-| Silver | dbt (`stg_` models) | Typed, deduplicated, standardised. One row per business key. |
-| Gold | dbt (marts) | Star schema and KPI tables. The only layer dashboards read. |
+| **Bronze** (`BRONZE`) | Fivetran + `load_oracle_to_snowflake.py` | Exact copy of sources. Never edited by hand. |
+| **Silver** (`SILVER.CORE`) | dbt (`stg_*`, `slv_*`, `rej_*`) | Typed, deduplicated, standardised. Bad rows routed to `slv_quarantine` with reason codes; non-fatal warnings logged in `slv_dq_flags`. |
+| **Gold** (`GOLD.MART`) | dbt (`dim_*`, `fct_*`, `mart_*`, `snap_customers`) | Star schema (with SCD Type 2 customer history & point-in-time joins), incremental facts, and KPI marts. Only layer read by Metabase. |
 
-## 1. What the project is about
+Architecture Decision Records are documented in [`docs/adr/`](docs/adr/).
 
-A fictional retailer keeps its data in three separate systems:
+---
 
-| System | Holds |
-| --- | --- |
-| Oracle | orders, order_items, order_payments |
-| MySQL | customers, order_reviews |
-| PostgreSQL (AWS RDS) | products, sellers, category_translation, geolocation |
+## 3. Requirements & KPIs
 
-Because the data is split, nobody can answer simple questions such as "what is revenue by month and category?". This project builds one governed data platform that:
+Full specification: [`docs/01-requirements.md`](docs/01-requirements.md).
 
-1. copies all three systems into Snowflake automatically,
-2. cleans and models the data with dbt,
-3. refreshes every night with Airflow,
-4. serves a dashboard to business users.
-
-**Data:** the public [Olist Brazilian e-commerce dataset](https://www.kaggle.com/datasets/olistbr/brazilian-ecommerce) (about 100k orders, 9 CSV files), split across the three databases to simulate a real company. A script (`daily_changes.py`) simulates daily activity and injects realistic dirty data (duplicates, mixed-case text, negative prices, orphan orders) so the cleaning work is real.
-
-Credit: Olist, licensed CC BY-NC-SA 4.0. The CSV files are not stored in this repo.
-
-**How it is run:** like a client project. There is a charter, agreed requirements, architecture decisions, two-week sprints with demos, a Kanban board, pull requests with CI, a UAT and handover phase, and a client sign-off at the end. The "client" is the mentor.
-
-## 2. Requirements
-
-Full text: [`docs/01-requirements.md`](docs/01-requirements.md) (version 2, revised after mentor feedback on 4 Nov, awaiting approval).
-
-### Business questions (these drive the Gold layer)
-
+### Business questions
 1. What is revenue by month and category, and how fast is it growing (MoM, YoY, 3-month moving average)?
 2. Which categories and products drive the most revenue, and how concentrated is revenue (Pareto)?
 3. Which sellers deliver late, how late, and where in the journey is the delay?
@@ -71,143 +74,141 @@ Full text: [`docs/01-requirements.md`](docs/01-requirements.md) (version 2, revi
 5. How many new customers per month, where are they, and do they come back?
 6. Do customers return? Cohort retention by first-order month.
 7. What is customer lifetime value by cohort, and who are the top segments (RFM)?
-8. Which sellers should be rewarded or put on watch (scorecard with a tier)?
+8. Which sellers should be rewarded or put on watch?
 9. How do payment method and instalments affect order value and cancellations?
-10. Is the platform data healthy right now (freshness, reconciliation, quality)?
+10. Is the platform data healthy right now (quarantined rows, DQ flags, row counts across layers)?
 
-### KPIs
+### KPIs & Gold models
 
-| Tier | KPIs |
+| Tier | KPIs / Models |
 | --- | --- |
-| 1 Business | GMV, net revenue, average order value, revenue growth (MoM, YoY, moving average), cancellation rate, freight ratio, average instalments |
-| 2 Customer | new customers, repeat purchase rate, cohort retention, cohort lifetime value, RFM segment |
-| 3 Operations and sellers | on-time delivery rate, delay days (P50, P90), lead-time breakdown, delay vs review score, seller scorecard and tier, seller concentration, seller-customer distance |
-| 4 Pipeline health | data freshness, reconciliation pass rate, test pass rate, quarantined rows, nightly run time and success |
+| **1. Business** | GMV, Net Revenue, Average Order Value, Payment Mix (`paid_credit_card`, `paid_boleto`, `paid_voucher`, `paid_debit_card`), Cancellation Rate (`fct_orders`, `fct_order_items`, `dim_product`, `dim_date`) |
+| **2. Customer** | New & Repeat Customers, SCD Type 2 Address History (`dim_customer`, `snap_customers`), Cohort Retention (`mart_cohort_retention`), RFM Segments (`mart_customer_rfm`) |
+| **3. Operations & Sellers** | On-Time Delivery Rate, Lead-Time Breakdown (`hours_to_approval`, `hours_to_carrier`, `hours_in_transit`), Delay vs Review Score (`mart_late_delivery_impact`), Daily Order Anomaly Z-Scores (`mart_daily_orders_anomaly`), Seller Dimension (`dim_seller`) |
+| **4. Pipeline Health** | Quarantined rows by reason, DQ warning flags, Silver & Gold row counts (`mart_data_health`), plus `scripts/reconcile_bronze.py` |
 
-Definitions and grain for every KPI are in `docs/01-requirements.md`. Conversion, cart abandonment, CAC and margin are out of scope because Olist has no sessions, marketing spend, costs or returns.
+### Metabase Dashboard (5 Tabs)
+Built programmatically via `scripts/setup_metabase.py` (reads `GOLD.MART` using the `REPORTER` role):
+1. **Overview** — Revenue, Orders, AOV, On-Time %, Avg Review, Repeat Customers %, Monthly Orders & Revenue
+2. **Revenue and products** — Top 10 Categories, Payment Methods, Revenue by Purchase State vs Current State
+3. **Customers** — RFM Segments, Segment Metrics, Cohort Return %, Customers Who Moved (SCD2 proof & history)
+4. **Delivery and reviews** — Review Score & 1-Star Share by Lateness Bucket, Daily Orders & 7-Day Rolling Average, Anomaly Days (`|z| > 3`), Stage Hours Breakdown
+5. **Data health** — Quarantined Rows by Reason, DQ Flags, Silver & Gold Row Counts
 
-### Reporting layer
-
-Near real time, not streaming. The simulator can run every few minutes, Fivetran syncs at the shortest interval the plan allows, and Gold refreshes incrementally. Target: 15 minutes or less from a source change to the dashboard, measured and shown on the Data Health page.
-
-### Non-functional requirements
-
-- Nightly full refresh plus intraday incremental refresh, with an alert if Bronze is older than 24 hours
-- Dashboard reads only the Gold layer, through a read-only role
-- No credentials in code or in Git
-- Everything rebuildable from Bronze
-- Low cost: budget alerts, auto-suspend, stop idle servers
-
-## 3. Deliverables
-
-| # | Deliverable | Status |
-| --- | --- | --- |
-| 1 | Three populated source databases with daily change simulator | ☐ |
-| 2 | Automated ingestion into Snowflake Bronze, reconciled | ☐ |
-| 3 | Tested and documented Silver and Gold layers (dbt) | ☐ |
-| 4 | Nightly orchestrated pipeline with alerting (Airflow) | ☐ |
-| 5 | CI/CD on GitHub Actions, secrets in AWS SSM | ☐ |
-| 6 | Business dashboard (revenue, categories, seller delivery, reviews) | ☐ |
-| 7 | Handover pack: runbook, data dictionary, architecture, cost report | ☐ |
+---
 
 ## 4. Tech stack
 
-Oracle XE · MySQL 8 · PostgreSQL (AWS RDS) · Docker · Fivetran · Snowflake · dbt Core · Apache Airflow · GitHub and GitHub Actions · AWS (EC2, RDS, SSM, IAM) · Power BI or Tableau · DBeaver
+Oracle XE · MySQL 8 · PostgreSQL 16 · Docker & Docker Compose · Fivetran · Snowflake · dbt Core · Apache Airflow 3.0 · Metabase · Python 3.11+ · GitHub Actions (CI) · AWS EC2 · DBeaver
 
-## 5. Tools explained: DBeaver and dbt
-
-**DBeaver is a window into your databases. dbt is a factory that builds tables inside one.** You look with DBeaver and build with dbt.
-
-| | DBeaver | dbt |
-| --- | --- | --- |
-| What it is | Free desktop SQL client | Command-line transformation tool |
-| How you use it | By hand, one query at a time | As code in Git, repeatable, run by Airflow |
-| Changes data | Only if you type write SQL | Yes, it builds the Silver and Gold tables |
-| Typical actions | Connect, query, ER diagram, export | `dbt debug`, `dbt build`, `dbt test`, `dbt docs serve` |
-| Used in | Sprints 1 and 2, then for debugging | Sprints 3 and 4 |
-
-- **DBeaver** connects to Oracle, MySQL, PostgreSQL and Snowflake in one app. It stores and transforms nothing.
-- **dbt** turns a plain `SELECT` in a `.sql` file (a *model*) into a table or view, works out the run order from `ref()` and `source()`, runs tests and generates documentation and lineage. It does not extract data (Fivetran does) and has no scheduler (Airflow does). We use dbt Core (free).
-
-Key dbt words: **model** (one SQL file = one table), **source** (a raw table dbt reads but does not own), **test** (a rule such as `unique` or `not_null`), **materialization** (view, table or incremental).
-
-## 6. Milestones and releases
-
-| Release | Milestone | Sprint | Date |
-| --- | --- | --- | --- |
-| v0.1 | Sources ready: three databases loaded and profiled | 1 | 13 Nov 2026 |
-| v0.2 | Bronze live: all sources land in Snowflake and reconcile | 2 | 27 Nov 2026 |
-| v0.3 | Silver and Gold: `dbt build` green with tests and docs | 3 | 11 Dec 2026 |
-| v1.0 | Delivered: automated pipeline, dashboard, client sign-off | 4 | 25 Dec 2026 |
-
-Each release is a GitHub **Milestone** and a Git tag (`git tag v0.1.0 && git push --tags`).
+---
 
 ## 5. Repository structure
 
 ```text
 Klarity/
 ├── README.md
-├── CONTRIBUTING.md          <- branching, commits, PR rules, Definition of Done
-├── .github/                 <- CI workflow, PR and issue templates, CODEOWNERS
-├── docs/                    <- charter, requirements, architecture, sprint plan, runbook, ADRs, jira-backlog
-├── sources/                 <- loading and change-simulation scripts for the 3 source DBs
-├── sql/                     <- profiling and reconciliation queries
-├── dbt/                     <- Silver (models/staging) and Gold (models/marts)
-├── airflow/                 <- DAGs
-├── infra/                   <- AWS and Snowflake setup (aws/, snowflake/)
-├── scripts/                 <- helper scripts
-├── tests/                   <- Python tests
-├── .env.example             <- variable names only, never real values
-└── requirements.txt
+├── CONTRIBUTING.md                     <- branching, commits, PR rules, Definition of Done
+├── .github/workflows/ci.yml            <- pre-commit + pytest CI on pull requests
+├── .env.snowflake.example              <- Snowflake env var template
+├── .env.additions.example              <- EC2 Airflow & Fivetran env var template
+├── requirements.txt                    <- Python dependencies (sources, scripts, tests)
+├── requirements-dbt.txt                <- Isolated dbt-snowflake dependencies
+├── airflow/
+│   ├── Dockerfile                      <- Airflow 3.0.6 with isolated venv-app & venv-dbt
+│   ├── dags/klarity_daily.py           <- Daily DAG (06:00 UTC): load/sync -> dbt build & reconcile
+│   └── include/alerts.py               <- Slack/log failure alert callback
+├── dbt/klarity/
+│   ├── dbt_project.yml                 <- Materializations, Bronze schema vars, Gold config
+│   ├── profiles.yml                    <- Env-var driven Snowflake key-pair profile
+│   ├── macros/                         <- pivot_sum, delete_missing_rows, generate_schema_name
+│   ├── snapshots/snap_customers.sql    <- SCD Type 2 customer snapshot
+│   ├── models/
+│   │   ├── staging/                    <- stg_* views & _sources.yml
+│   │   ├── silver/                     <- slv_* tables, rej_* views, slv_quarantine, slv_dq_flags
+│   │   └── gold/                       <- dim_*, fct_*, mart_*, intermediate/int_order_customer_pit
+│   └── tests/                          <- Singular & generic data quality / reconciliation tests
+├── docs/                               <- Charter, requirements, runbooks, ADRs (0001-0007), evidence/
+├── infra/
+│   ├── aws/                            <- EC2 source compose, platform compose (Airflow + Metabase), prep SQL
+│   ├── local/                          <- Local Docker Compose for source DBs
+│   └── snowflake/                      <- Warehouse, roles (LOADER/TRANSFORMER/REPORTER), resource monitor SQL
+├── scripts/                            <- EC2 host manager, key gen, Fivetran trigger, dbt runner, Metabase setup, reconciliation
+├── sources/                            <- Source DB DDL, Olist loader, Oracle->Snowflake loader, daily simulator, profiling
+└── tests/                              <- pytest suite (SQLite end-to-end, moto AWS, Bronze/Fivetran unit tests)
 ```
 
-## 6. Delivery plan
+---
 
-| Sprint | Dates | Goal | Release |
-| --- | --- | --- | --- |
-| 1 | 2-13 Nov | Repo and AWS secure, requirements agreed, three sources loaded and profiled | v0.1 Sources ready |
-| 2 | 16-27 Nov | Sources land in Snowflake Bronze, copy proven correct | v0.2 Bronze live |
-| 3 | 30 Nov-11 Dec | dbt builds tested, documented Silver and Gold | v0.3 Silver and Gold |
-| 4 | 14-25 Dec | Automated pipeline, dashboard, handover and sign-off | v1.0 Delivered |
-
-
-## 7. Getting started
+## 6. Getting started & daily operations
 
 Prerequisites: Git, Python 3.11+, Docker Desktop, AWS CLI v2.
 
-```bash
-git clone <repo-url> && cd retail-de-project
+### Local Python environments
+```powershell
 python -m venv .venv
-source .venv/bin/activate          # Windows: .venv\Scripts\Activate.ps1
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-cp .env.example .env               # fill in values, never commit .env
+
+# Separate venv for dbt Core (avoids dependency conflicts)
+python -m venv .venv-dbt
+.\.venv-dbt\Scripts\Activate.ps1
+pip install -r requirements-dbt.txt python-dotenv
 ```
 
-Run instructions for each component are added to that folder's README as its sprint completes.
+### Common commands
+```powershell
+# Run automated Python test suite
+python -m pytest tests -q
 
-## 8. Environments
+# Start / stop the EC2 host & update .env.aws + firewall
+python scripts/aws_host.py start --env-file .env.aws
+python scripts/aws_host.py allow-my-ip --label home
+python scripts/aws_host.py status
+python scripts/aws_host.py stop
 
-| Environment | Where | Purpose |
+# Run dbt (loads .env automatically)
+python scripts/run_dbt.py debug
+python scripts/run_dbt.py build
+
+# Verify Snowflake Bronze & Quarantine
+python scripts/check_snowflake.py
+python scripts/reconcile_bronze.py --skip geolocation
+python scripts/check_quarantine_vs_log.py --log logs/change_log_aws.jsonl
+```
+
+For full setup of Airflow and Metabase on EC2, see [`docs/airflow-and-dashboard.md`](docs/airflow-and-dashboard.md).
+For Bronze and Silver setup details, see [`docs/Klarity-Bronze-Silver-Instructions.md`](docs/Klarity-Bronze-Silver-Instructions.md).
+
+---
+
+## 7. Security & cost rules
+
+- Root AWS account protected with MFA; daily work via IAM user; all AWS resources tagged `project=Klarity`.
+- **No secrets in Git:** `.env*` (except `*.example`) and `*.p8` private keys are gitignored. Snowflake service users (`FIVETRAN_USER`, `DBT_USER`, `APP_USER`) authenticate via RSA key pairs (`scripts/make_snowflake_keys.py`).
+- **Least privilege in Snowflake:** `LOADER` writes `BRONZE` only; `TRANSFORMER` reads `BRONZE` and owns `SILVER` & `GOLD`; `REPORTER` reads `GOLD.MART` only.
+- **Network security:** No database or platform port open to `0.0.0.0/0` (`scripts/aws_host.py` restricts rules to your IP and Fivetran CIDRs).
+- **Cost controls:** Snowflake `KLARITY_MONITOR` resource monitor (`XSMALL` warehouses with 60s auto-suspend), Fivetran `geolocation` (1M rows) excluded to stay within the 500k MAR free tier, and EC2 stopped when idle.
+
+---
+
+## 8. Deliverables & acceptance status
+
+| # | Deliverable | Status |
 | --- | --- | --- |
-| dev | personal Snowflake schema `dbt_<name>` | development |
-| ci | temporary schema per pull request | automated checks |
-| prod | `SILVER` and `GOLD` databases | built nightly by Airflow |
+| 1 | Three populated source databases on EC2 with daily change simulator (`daily_changes.py`) | ✅ |
+| 2 | Automated ingestion into Snowflake Bronze (Fivetran + Oracle loader), reconciled (`reconcile_bronze.py`) | ✅ |
+| 3 | Tested and documented Silver and Gold layers (`dbt build` with SCD2, incremental merge, quarantine & marts) | ✅ |
+| 4 | Daily orchestrated pipeline with Slack/log alerting (`klarity_daily` Airflow DAG) | ✅ |
+| 5 | CI/CD on GitHub Actions (`pre-commit` + `pytest`), key-pair auth & least-privilege roles | ✅ |
+| 6 | 5-tab Metabase dashboard (`setup_metabase.py`, reading `GOLD.MART` via `REPORTER`) | ✅ |
+| 7 | Handover pack: runbook, data dictionary, architecture/ADRs, cost report | 🔄 In progress |
 
-## 9. Security and cost rules
-
-- Brand-new AWS account, MFA on root, budget alerts, all resources tagged `project=retail-de`
-- No secrets in Git: `.env` locally, SSM Parameter Store with an IAM role in AWS, GitHub Secrets in CI
-- Least privilege: `LOADER` writes Bronze, `TRANSFORMER` builds Silver and Gold, `REPORTER` reads Gold only
-- No database open to `0.0.0.0/0`
-- Stop EC2 when idle. Full cleanup at project end (see runbook)
-
-
-## 11. Acceptance criteria
-
-- [ ] Insert a row at the source, run the pipeline, see it on the dashboard
-- [ ] Row counts reconcile source to Bronze; Gold totals match source queries
-- [ ] `dbt build` and `dbt test` are green
-- [ ] Nightly schedule runs and alerts on failure
-- [ ] No secrets in the repo, no database exposed to the internet
-- [ ] Runbook and data dictionary complete
-- [ ] Cloud spend within the agreed budget
+### Acceptance criteria
+- [x] Insert/update/delete rows at the source, run the pipeline, see changes reflected on the dashboard
+- [x] Row counts and totals reconcile source to Bronze (`21 passed, 0 failed`) and Silver to Gold
+- [x] `dbt build` and `dbt test` pass green
+- [x] Daily Airflow DAG runs and alerts on failure
+- [x] No secrets in the repo
+- [ ] Security group verified free of `0.0.0.0/0` rules (`S2-07` final proof)
+- [ ] Final handover runbook & cost report signed off
