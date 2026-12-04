@@ -2,7 +2,7 @@
 fallback Oracle loader. Settings come from the same .env file as the databases.
 """
 import os
-import klarity_db  
+import klarity_db
 
 # Where Fivetran writes each source (schema prefix + source schema, see the instructions).
 BRONZE_SCHEMA = {
@@ -31,4 +31,3 @@ def connect(database="BRONZE", schema=None):
         account=setting("SNOWFLAKE_ACCOUNT"), user=setting("SNOWFLAKE_USER"), private_key=der,
         role=setting("SNOWFLAKE_ROLE", "TRANSFORMER"), warehouse=setting("SNOWFLAKE_WAREHOUSE", "TRANSFORM_WH"),
         database=database, schema=schema)
-

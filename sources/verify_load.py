@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from klarity_db import CSV_OF, REPO, SYSTEM_OF, T, convert_values, get_engine
 
 FETCH_BATCH_SIZE = 1_000
-MAX_BATCH_RETRIES = 3 
+MAX_BATCH_RETRIES = 3
 
 # (table, kind, column). kinds: rows, distinct, sum, min, max, nulls
 SPECS = [
@@ -361,4 +361,3 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-    
