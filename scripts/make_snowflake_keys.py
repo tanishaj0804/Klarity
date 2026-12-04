@@ -1,10 +1,6 @@
 """Create key pairs for the Snowflake service users (Fivetran, dbt, dashboard).
 
     python scripts/make_snowflake_keys.py            # writes ~/.snowflake_keys/<name>.p8 and prints public keys
-
-Why: Snowflake is phasing out password logins, and service users use key pairs. The private
-key (.p8) stays on your computer, OUTSIDE the repository. The public key goes into Snowflake
-(infra/snowflake/s2_setup.sql). Fivetran asks for the private key text of FIVETRAN_USER.
 """
 import argparse
 import base64

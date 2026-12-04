@@ -1,13 +1,5 @@
-"""Reconcile the source databases with Bronze in Snowflake (story S2-08).
-
+"""Reconcile the source databases with Bronze in Snowflake 
     python scripts/reconcile_bronze.py --skip geolocation --out docs/evidence/s2-08-bronze-reconciliation.md
-
-For each table it compares the source database with Bronze on: row count, distinct keys,
-sums and null counts (the same checks as verify_load.py, now across systems). Bronze rows
-that Fivetran marked as deleted (_FIVETRAN_DELETED = TRUE) are not counted, because the
-source no longer has them. Exit code 1 if any check fails.
-
-Run it right after a sync finishes, with no source changes in between.
 """
 import argparse
 import sys
@@ -15,10 +7,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sources"))
 
-from klarity_db import SYSTEM_OF, get_engine  # noqa: E402
-from verify_load import SPECS, db_side, same  # noqa: E402
+from klarity_db import SYSTEM_OF, get_engine  
+from verify_load import SPECS, db_side, same  
 
-KINDS = ("rows", "distinct", "sum", "nulls")   # min/max dates differ in type between systems, skipped
+KINDS = ("rows", "distinct", "sum", "nulls")   
 
 
 def bronze_sql(schema, table, kind, column):
@@ -45,7 +37,6 @@ def bronze_sql(schema, table, kind, column):
 
 
 def reconcile(source_value, bronze_value, schemas, skip=()):
-    """source_value(table, kind, column) and bronze_value(sql) are passed in so the logic can be tested."""
     results = []
     for table, kind, column in SPECS:
         if kind not in KINDS or table in skip:

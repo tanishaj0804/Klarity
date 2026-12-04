@@ -1,19 +1,14 @@
 """Remove the customers left behind by an interrupted simulator run.
-
-The simulator writes new customers to MySQL first and the new orders to Oracle second. If the Oracle
-step fails, MySQL keeps customers that have no order and that are in no change log.
-
 How the script finds them (all three must be true):
   1. the customer exists in MySQL,
   2. no Oracle order points at it,
   3. Bronze has never seen it before today (not in Bronze, or Bronze row synced today or later).
-Rule 3 protects the few customers without orders that were there from the start of the project.
 
     python scripts/cleanup_interrupted_run.py --expect 48              # dry run: shows what it would delete
     python scripts/cleanup_interrupted_run.py --expect 48 --execute    # deletes them
 
 It refuses to delete anything unless the number found equals --expect.
-Settings come from the .env file chosen with KLARITY_ENV_FILE (use .env.aws for the AWS databases).
+
 """
 import argparse
 import sys
@@ -27,7 +22,6 @@ from sqlalchemy import delete, select  # noqa: E402
 
 
 def bronze_customers(cutoff):
-    """{customer_id: synced_at} for Bronze customers, plus the ids that are older than the cutoff."""
     from klarity_snowflake import BRONZE_SCHEMA, connect
 
     conn = connect(database="BRONZE")

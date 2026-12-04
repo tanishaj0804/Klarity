@@ -1,5 +1,4 @@
 """Check that your Snowflake login works and show what Bronze contains.
-
     python scripts/check_snowflake.py             # who am I, what role, which schemas and tables are in BRONZE
 """
 import sys
@@ -7,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sources"))
 
-from klarity_snowflake import connect  # noqa: E402
+from klarity_snowflake import connect  
 
 
 def main():

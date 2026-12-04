@@ -1,9 +1,5 @@
 """Control the Klarity EC2 server from the command line (story S1-06).
 
-Why this exists: the server's public IP address changes every time it is stopped and
-started, and your own IP changes when you move between home, office and mobile data.
-This script removes the manual clicking, and makes "stop the server when idle" one command.
-
 Commands (repo root, venv active, AWS CLI configured):
     python scripts/aws_host.py status                       # state, IP, firewall rules
     python scripts/aws_host.py start --env-file .env.aws    # start, wait, write the new IP into .env.aws
@@ -11,8 +7,6 @@ Commands (repo root, venv active, AWS CLI configured):
     python scripts/aws_host.py update-env .env.aws          # write the current IP into a settings file
     python scripts/aws_host.py allow-my-ip --label office   # let this laptop reach the databases
     python scripts/aws_host.py allow-cidr --label fivetran --cidr 3.111.138.160/29   # SSH only, for Fivetran
-
-Uses your normal AWS settings (aws configure). Region defaults to ap-south-1.
 """
 import argparse
 import re
@@ -114,8 +108,6 @@ def allow_my_ip(client, label, ip):
 
 
 def allow_cidrs(client, label, cidrs, ports):
-    """Allow the given networks on the given ports. Rules with the same label that are not in
-    the new list are removed, so re-running with a changed list keeps the firewall tidy."""
     group = find_group(client)
     note = f"{RULE_PREFIX}{label}"
     wanted = {(port, cidr) for port in ports for cidr in cidrs}

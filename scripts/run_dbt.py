@@ -4,8 +4,6 @@
     python scripts/run_dbt.py build                      # run models and tests
     python scripts/run_dbt.py build --select silver
     python scripts/run_dbt.py build --vars "{use_geolocation: true}"
-
-Any arguments are passed to dbt. dbt lives in its own environment (requirements-dbt.txt).
 """
 from dbt.cli.main import dbtRunner
 import os

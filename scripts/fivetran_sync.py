@@ -1,11 +1,6 @@
 """Ask Fivetran to sync one or more connectors and wait until each one finishes.
 
     python scripts/fivetran_sync.py <connector_id> [<connector_id> ...]
-
-Settings (in .env):
-    FIVETRAN_API_KEY, FIVETRAN_API_SECRET     Fivetran: your name (bottom left) > API key
-Connector id: open the connector in Fivetran, the id is in the URL and on the Setup tab.
-Uses only the Python standard library. Exit code 1 if a sync fails or takes too long.
 """
 import base64
 import json

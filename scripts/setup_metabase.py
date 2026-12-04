@@ -20,7 +20,6 @@ import urllib.request
 G = "GOLD.MART"
 LIVE = "order_status not in ('canceled', 'unavailable')"
 
-# (tab, title, display, sql, width, height). Scalars are 4 wide, charts 12, wide tables 24.
 CARDS = [
     ("Overview", "Revenue (R$)", "scalar", f"select round(sum(order_value)) as revenue from {G}.fct_orders where {LIVE}", 4, 3),
     ("Overview", "Orders", "scalar", f"select count(*) as orders from {G}.fct_orders where {LIVE}", 4, 3),

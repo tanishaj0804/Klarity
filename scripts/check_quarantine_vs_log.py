@@ -2,8 +2,6 @@
 
     python scripts/check_quarantine_vs_log.py --log logs/change_log_aws.jsonl --out docs/evidence/s2-silver-quarantine-check.md
 
-The original Olist data also contains a few bad rows, so the rule is: quarantined >= injected.
-Exit code 1 if Silver quarantined FEWER rows than the simulator injected for any problem.
 """
 import argparse
 import json
@@ -26,9 +24,7 @@ EXPECTED = {
 def injected_counts(log_path):
     entries = [json.loads(line) for line in Path(log_path).read_text(encoding="utf-8").splitlines() if line.strip()]
     deleted = {e["key"].get("order_id") for e in entries if e["type"] == "deleted_order"}
-    # An order deleted later cannot be quarantined: it no longer exists.
     deleted_reviews = {e["detail"].get("review_id") for e in entries if e["type"] == "deleted_review"} - {None}
-    # A row deleted later at the source cannot be quarantined: it no longer exists.
     return Counter(e["type"] for e in entries
                 if e["type"] in EXPECTED
                 and e["key"].get("order_id") not in deleted

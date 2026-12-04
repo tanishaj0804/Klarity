@@ -3,13 +3,8 @@
     load_oracle ─┐
     sync_postgres ├─> dbt_build  (Bronze > Silver > Gold, with all tests)
     sync_mysql  ─┘ └> reconcile_bronze  (source vs Bronze, shown as its own result)
-
-Oracle has no change capture here, so a Python loader replaces its three Bronze tables each run (ADR 0006).
-PostgreSQL and MySQL are synced by Fivetran. dbt only starts when all three loads succeed.
-The project's code is mounted at /opt/klarity. Its two Python environments are called by full path.
 """
 from datetime import datetime, timedelta
-
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.sdk import DAG
 
