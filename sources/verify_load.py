@@ -1,8 +1,7 @@
-"""Prove the load is correct (story S1-09), and check simulator changes (story S1-10).
+"""Prove the load is correct, and check simulator changes.
 
 Baseline check, run right after load_olist.py and BEFORE daily_changes.py:
     python sources/verify_load.py
-    python sources/verify_load.py --out docs/evidence/s1-09-load-verification.md
 
 Change check, run after daily_changes.py:
     python sources/verify_load.py --changes logs/change_log.jsonl
@@ -15,6 +14,7 @@ any check fails.
 import argparse
 import json
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,6 +22,9 @@ import pandas as pd
 from sqlalchemy import func, select
 
 from klarity_db import CSV_OF, REPO, SYSTEM_OF, T, convert_values, get_engine
+
+FETCH_BATCH_SIZE = 1_000
+MAX_BATCH_RETRIES = 3
 
 # (table, kind, column). kinds: rows, distinct, sum, min, max, nulls
 SPECS = [
@@ -87,18 +90,129 @@ def same(a, b):
     return a == b
 
 
+def _after_key(primary_key, last_key):
+    """Build a portable lexicographical 'primary key > last key' predicate."""
+    from sqlalchemy import and_, or_
+
+    terms = []
+    for index, column in enumerate(primary_key):
+        equal_prefix = [
+            primary_key[prefix] == last_key[prefix]
+            for prefix in range(index)
+        ]
+        terms.append(and_(*equal_prefix, column > last_key[index]))
+    return or_(*terms)
+
+
+def _fetch_keyset_batch(engine, table, value_column, primary_key, last_key):
+    """Fetch one ordered batch; each attempt owns and closes its connection."""
+    from sqlalchemy import select
+
+    columns = [value_column, *primary_key]
+    stmt = select(*columns).select_from(table).order_by(*primary_key)
+    if last_key is not None:
+        stmt = stmt.where(_after_key(primary_key, last_key))
+    stmt = stmt.limit(FETCH_BATCH_SIZE)
+
+    for attempt in range(MAX_BATCH_RETRIES + 1):
+        try:
+            with engine.connect() as conn:
+                return conn.execute(stmt).fetchall()
+        except Exception:
+            if attempt >= MAX_BATCH_RETRIES:
+                raise
+            delay = min(2 ** attempt, 8)
+            print(
+                f"  Batch read failed for {table.name}; retry "
+                f"{attempt + 1}/{MAX_BATCH_RETRIES} in {delay}s...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(delay)
+
+
+def _key_from_row(row):
+    return tuple(row[index + 1] for index in range(len(row) - 1))
+
+
 def db_ids(engines, table, column):
-    with engines[SYSTEM_OF[table]].connect() as conn:
-        return {r[0] for r in conn.execute(select(T[table].c[column]))}
+    """Fetch distinct-check IDs in keyset batches using the complete primary key."""
+    t = T[table]
+    primary_key = list(t.primary_key.columns)
+    ids = set()
+    last_key = None
+
+    while True:
+        batch = _fetch_keyset_batch(
+            engines[SYSTEM_OF[table]], t, t.c[column], primary_key, last_key
+        )
+        if not batch:
+            break
+
+        ids.update(row[0] for row in batch)
+        last_key = _key_from_row(batch[-1])
+        if len(ids) and len(ids) % FETCH_BATCH_SIZE == 0:
+            print(
+                f"  Fetched {len(ids):,} distinct {table}.{column} values...",
+                file=sys.stderr,
+                flush=True,
+            )
+    return ids
+
+
+def count_child_orphans(engines, table, column, parent_ids, parent_label):
+    """Count orphan values in keyset batches, checkpointing only completed batches."""
+    t = T[table]
+    primary_key = list(t.primary_key.columns)
+    checked = 0
+    orphan_count = 0
+    last_key = None
+    started = time.perf_counter()
+
+    while True:
+        batch = _fetch_keyset_batch(
+            engines[SYSTEM_OF[table]], t, t.c[column], primary_key, last_key
+        )
+        if not batch:
+            break
+
+        for row in batch:
+            value = row[0]
+            if value is not None and value not in parent_ids:
+                orphan_count += 1
+        checked += len(batch)
+        # Commit the in-memory checkpoint after every row in the batch is handled.
+        last_key = _key_from_row(batch[-1])
+        print(
+            f"  Checked {checked:,} {table}.{column} rows "
+            f"against {parent_label}; {orphan_count:,} orphan(s) so far "
+            f"({time.perf_counter() - started:.1f}s)...",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    return orphan_count
 
 
 def baseline(args, engines):
     data_dir = Path(args.data_dir)
     results = []
     for table, kind, column in SPECS:
+        check_started = time.perf_counter()
         label = f"{kind}" + (f" {column}" if column else "")
-        csv_v, db_v = csv_side(data_dir, table, kind, column), db_side(engines, table, kind, column)
+        print(
+            f"Checking {table}: {label}...",
+            file=sys.stderr,
+            flush=True,
+        )
+        csv_v = csv_side(data_dir, table, kind, column)
+        db_v = db_side(engines, table, kind, column)
         results.append((SYSTEM_OF[table], table, label, csv_v, db_v, same(csv_v, db_v)))
+        print(
+            f"  Finished {table} {label} in {time.perf_counter() - check_started:.1f}s.",
+            file=sys.stderr,
+            flush=True,
+        )
 
     # Links between databases: orphan counts must be the same in the CSV and in the databases.
     links = [("orders", "customer_id", "customers", "customer_id"),
@@ -107,13 +221,40 @@ def baseline(args, engines):
              ("order_reviews", "order_id", "orders", "order_id"),
              ("products", "product_category_name", "category_translation", "product_category_name")]
     for child, ccol, parent, pcol in links:
+        link_started = time.perf_counter()
+        print(
+            f"Checking relationship: {child}.{ccol} -> {parent}.{pcol}",
+            file=sys.stderr,
+            flush=True,
+        )
+
         parent_csv = set(csv_values(data_dir, parent, pcol))
         child_csv = csv_values(data_dir, child, ccol)
         csv_orphans = sum(1 for v in child_csv if v is not None and v not in parent_csv)
+
+        print(
+            f"  CSV check complete: {csv_orphans:,} orphan(s). "
+            f"Loading parent IDs from {parent}...",
+            file=sys.stderr,
+            flush=True,
+        )
         parent_db = db_ids(engines, parent, pcol)
-        with engines[SYSTEM_OF[child]].connect() as conn:
-            child_db = [r[0] for r in conn.execute(select(T[child].c[ccol]))]
-        db_orphans = sum(1 for v in child_db if v is not None and v not in parent_db)
+
+        print(
+            f"  Loaded {len(parent_db):,} distinct parent IDs. "
+            f"Streaming child IDs from {child}...",
+            file=sys.stderr,
+            flush=True,
+        )
+        db_orphans = count_child_orphans(
+            engines, child, ccol, parent_db, f"{parent}.{pcol}"
+        )
+
+        print(
+            f"  Relationship finished in {time.perf_counter() - link_started:.1f}s.",
+            file=sys.stderr,
+            flush=True,
+        )
         results.append((f"{SYSTEM_OF[child]}->{SYSTEM_OF[parent]}", child,
                         f"orphans {ccol} not in {parent}", csv_orphans, db_orphans,
                         csv_orphans == db_orphans))

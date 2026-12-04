@@ -1,13 +1,4 @@
-"""FALLBACK: copy the Oracle tables into Snowflake Bronze without Fivetran.
-
-Use this only if Fivetran's Oracle connector is not available on your plan or does not work
-with Oracle XE. It needs a short ADR and your mentor's approval (it replaces a tool the
-architecture names). It is a FULL REFRESH: each run replaces the table, so deletes and
-changes are picked up, but it is not log-based change capture.
-
-    python sources/load_oracle_to_snowflake.py              # orders, order_items, order_payments
-    python sources/load_oracle_to_snowflake.py --tables orders
-
+"""
 It writes to BRONZE.<BRONZE_SCHEMA_ORACLE> with the same table names Fivetran would use, plus
 the two Fivetran columns (_FIVETRAN_DELETED = FALSE, _FIVETRAN_SYNCED), so the dbt models and the
 reconciliation script work unchanged. Money columns are written as floating point (written with

@@ -1,10 +1,6 @@
-"""Shared database layer for the Klarity source systems (Oracle, MySQL, PostgreSQL).
-
+"""
 One place that knows: which table lives in which database, the column types, how to
 connect, and how to turn CSV text into typed Python values.
-
-Set KLARITY_SQLITE_DIR to run everything against local SQLite files. That is used by
-the automated tests only, never for the real project.
 """
 import os
 import re
@@ -20,8 +16,7 @@ from sqlalchemy.engine import URL
 
 warnings.filterwarnings("ignore", message=".*Decimal.*")
 
-# Which settings file to use. Default: .env. To aim the scripts at AWS instead of your laptop:
-#   PowerShell:  $env:KLARITY_ENV_FILE = ".env.aws"
+# $env:KLARITY_ENV_FILE = ".env.aws"
 ENV_FILE = os.environ.get("KLARITY_ENV_FILE")
 load_dotenv(ENV_FILE) if ENV_FILE else load_dotenv()
 
